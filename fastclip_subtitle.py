@@ -38,12 +38,15 @@ def _extract_audio(video: str, audio: str):
                    capture_output=True, check=True)
 
 
-def _transcribe(audio: str, lang: str = None, model: str = 'base', vad_threshold: float = 0.5) -> list:
+def _transcribe(audio: str, lang: str = None, model: str = 'base', vad_threshold: float = 0) -> list:
     if not WHISPER_AVAILABLE:
         raise ImportError("pip install faster-whisper")
     m = WhisperModel(model, device="cpu", compute_type="int8")
-    segs, _ = m.transcribe(audio, language=lang, vad_filter=True,
-                           vad_parameters=dict(threshold=vad_threshold, speech_pad_ms=50))
+    kwargs = dict(language=lang)
+    if vad_threshold > 0:
+        kwargs['vad_filter'] = True
+        kwargs['vad_parameters'] = dict(threshold=vad_threshold)
+    segs, _ = m.transcribe(audio, **kwargs)
     return [{'start': s.start, 'end': s.end, 'text': s.text.strip()} for s in segs]
 
 
@@ -476,7 +479,7 @@ def translate_all(texts, src_lang, trg_lang, model, timeout, chunk_size, retries
     return all_results
 
 
-def run_transcribe(video, model, source_lang, output, fmt="ass", max_chars=0, vad_threshold=0.5):
+def run_transcribe(video, model, source_lang, output, fmt="ass", max_chars=0, vad_threshold=0):
     if not WHISPER_AVAILABLE:
         log("Requires faster-whisper: pip install faster-whisper")
         sys.exit(1)
@@ -559,7 +562,7 @@ def run_translate(input_path, input_fmt, source_lang, trg_lang, output, model, t
     return segs
 
 
-def run_all(video, whisper_model, source_lang, trg_lang, output, ai_model, timeout, chunk_size, retries, fmt="ass", dry_run=False, prompt_extra=None, no_cache=False, ollama_url=None, dual=False, provider='ollama', api_key=None, max_chars=0, vad_threshold=0.5):
+def run_all(video, whisper_model, source_lang, trg_lang, output, ai_model, timeout, chunk_size, retries, fmt="ass", dry_run=False, prompt_extra=None, no_cache=False, ollama_url=None, dual=False, provider='ollama', api_key=None, max_chars=0, vad_threshold=0):
     sub_path = gen_output_path(video, suffix="-transcript", fmt=fmt)
     segs = run_transcribe(video, whisper_model, source_lang, sub_path, fmt, max_chars, vad_threshold=vad_threshold)
     if source_lang == 'auto':
@@ -610,8 +613,8 @@ def main():
                     help='Source video/subtitle language (default auto detect) zh/en/ja/ko/fr/de/es/pt/th/vi/ar/ru')
     tx.add_argument('--max-chars', type=int, default=0,
                     help='Max characters per subtitle line (default 0 = no char-limit split). Splits long lines at word boundaries')
-    tx.add_argument('--vad-threshold', type=float, default=0.5,
-                    help='VAD voice activity detection threshold (default 0.5). Higher = stricter, useful for trimming silence at start/end')
+    tx.add_argument('--vad-threshold', type=float, default=0,
+                    help='VAD voice activity detection threshold (default 0 = disabled). Set >0 to enable (e.g. 0.5), trims silence at start/end')
 
     tl = p.add_argument_group('Translate options')
     tl.add_argument('--target-lang', default='zh',

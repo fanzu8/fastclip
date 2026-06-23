@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.DS_Store
+*.bak
+*.mp4
+*.wav
+*.ass
+*.srt
+*.vtt
+*.vp-cache.json
+work/

@@ -36,7 +36,7 @@ Steps controlled independently via `--step` (all/transcribe/translate).
 |-------|-----------|
 | **Common** | `--input` (video/audio for transcribe/all, subtitle for translate), `--step`, `--out-fmt` (ass/srt/vtt), `-o` |
 | **Transcribe options** | `--whisper` (default base), `--source-lang` (default auto), `--max-chars` (default 0), `--vad-threshold` (default 0.5) |
-| **Translate options** | `--target-lang` (default zh), `--ai-provider` (default ollama), `--ai-model`, `--ai-api-key`, `--ai-ollama-url`, `--ai-prompt`, `--ai-dual`, `--ai-list-models`, `--timeout`, `--retries`, `--chunk-size`, `--no-cache`, `--dry-run` |
+| **Translate options** | `--target-lang` (default auto: zh→en, else→zh), `--ai-provider` (default ollama), `--ai-model`, `--ai-api-key`, `--ai-ollama-url`, `--ai-prompt`, `--ai-dual`, `--ai-list-models`, `--timeout`, `--retries`, `--chunk-size`, `--no-cache`, `--dry-run` |
 
 Every parameter help shows its default value.
 
@@ -54,7 +54,7 @@ Every parameter help shows its default value.
 - **BASE_PROMPT** (default): `"Translate the following {src} sentences to {trg}. Output ONLY the translations, one per line, numbered the same way. Keep the line numbers. No explanations."`
 - **DUAL_PROMPT** (`--ai-dual`): `"For each sentence below, output the corrected {src} text and the {trg} translation, separated by \" ||| \". Format: N. corrected {src} ||| {trg}"`
 - `--ai-prompt` is supplementary, appended after the base prompt, applied to translation output. With `--ai-dual`, also corrects source text
-- Chunked LLM calls (default chunk-size 20), each chunk sent independently
+- Chunked LLM calls (default chunk-size 100), each chunk sent independently
 - Response parsing: strip `N. ` prefix; dual mode splits by ` ||| `
 - Retry on failure (`--retries`, default 3), timeout (`--timeout`, default 60s)
 - Supports Ollama `/api/generate` and DeepSeek `/v1/chat/completions` API formats
@@ -68,7 +68,7 @@ Every parameter help shows its default value.
 ## Language Support
 
 - Source `--source-lang`: auto (default), zh, en, ja, ko, fr, de, es, pt, th, vi, ar, ru
-- Target `--target-lang`: zh (default), en, ja, ko, fr, de, es, pt, th, vi, ar, ru
+- Target `--target-lang`: auto (default: zh→en, else→zh), en, ja, ko, fr, de, es, pt, th, vi, ar, ru
 - `auto` mode: CJK ratio heuristic for text; whisper auto-detect for audio
 - Traditional→Simplified auto-conversion when source is `zh`
 
@@ -76,7 +76,7 @@ Every parameter help shows its default value.
 
 | Format | Generator | Extension |
 |--------|-----------|-----------|
-| ASS | `gen_ass()` with styles, Microsoft YaHei 32px | `.ass` |
+| ASS | `gen_ass()` with styles, Microsoft YaHei 32px, `\k` karaoke tags per character/word | `.ass` |
 | SRT | `gen_srt()`, index + timeline + body | `.srt` |
 | VTT | `gen_vtt()`, WEBVTT header, `.` decimal separator | `.vtt` |
 
@@ -147,6 +147,19 @@ Designed to work with subtitle files produced by `fastclip-subtitle`.
 | `--scale` | Window zoom factor (default: `1.0`) |
 | `--output`, `-o` | Output file path (default: auto-versioned `{name}-masked-v{n}.mp4`) |
 | `--dry-run` | Print ffmpeg command without running |
+| `--bleep-words` | Regex patterns for words to bleep, e.g. `"fuck\|shit\|操"`. The ENTIRE subtitle segment containing a match is bleeped (not just the word). Matched case-insensitively. |
+
+## Bleep (Audio Muting)
+
+Added to existing mask/subtitle workflow via `--bleep-words`:
+
+1. Matches each subtitle segment's text against the regex pattern
+2. Bleeps the ENTIRE segment duration containing the match (not just the matched word)
+3. Merges adjacent/overlapping segments (±100ms)
+4. Replaces audio with 1 kHz sine tone via `volume=enable=…:volume=0` + `aevalsrc` + `amix`
+5. Works on both monolingual and bilingual ASS files (no dependency on `\k` tags)
+
+Example: `python3 fastclip_mask.py --input-video input.mp4 --bleep-words "fuck|shit|操" --dry-run`
 
 ## Interactive GUI Controls
 

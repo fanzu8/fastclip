@@ -318,6 +318,14 @@ def get_video_size(path):
     w,h = map(int,r.stdout.strip().split('x'))
     return w,h
 
+
+def get_video_duration(path):
+    r = subprocess.run(['ffprobe','-v','error',
+        '-show_entries','format=duration',
+        '-of','default=noprint_wrappers=1:nokey=1',path],
+        capture_output=True,text=True,check=True)
+    return float(r.stdout.strip())
+
 def _frame_to_ts(frame, fps):
     total_s = frame / fps
     h = int(total_s // 3600)
@@ -332,6 +340,50 @@ def grab_frame(video, ts, out):
     subprocess.run(cmd,capture_output=True,check=True)
 
 
+def _parse_bleep_segs(ass_file, bleep_words):
+    """Return [(start, end), ...] time ranges. If any segment text matches,
+    the ENTIRE segment is bleeped."""
+    pat = re.compile(bleep_words, re.IGNORECASE)
+    raw_ranges = []
+    with open(ass_file, encoding='utf-8') as f:
+        for line in f:
+            if not line.startswith('Dialogue:'):
+                continue
+            line = re.sub(r'(\d+:\d+:\d+),(\d+)', r'\1.\2', line)
+            parts = line.split(',', 9)
+            if len(parts) < 10:
+                continue
+            st = _ts(parts[1].strip())
+            et = _ts(parts[2].strip())
+            txt = parts[9].strip()
+            txt_clean = re.sub(r'\{[^}]*\}', '', txt).split('\\N')[0]
+            if pat.search(txt_clean):
+                raw_ranges.append((st, et))
+    if not raw_ranges:
+        return []
+    raw_ranges.sort()
+    merged = [list(raw_ranges[0])]
+    for r in raw_ranges[1:]:
+        if r[0] <= merged[-1][1] + 0.1:
+            merged[-1][1] = max(merged[-1][1], r[1])
+        else:
+            merged.append(list(r))
+    return [(round(s, 3), round(e, 3)) for s, e in merged]
+
+
+def _ts(t):
+    t = t.replace(',', '.')
+    h, m, s = t.split(':')
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _fmt_ts(sec):
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    return f'{h:01d}:{m:02d}:{s:06.3f}'
+
+
 def main():
     p = argparse.ArgumentParser(description='Interactive video mask + subtitle burn-in tool')
     p.add_argument('--input-video',required=True,help='Input video')
@@ -341,6 +393,7 @@ def main():
     p.add_argument('--scale',type=float,default=1.0,help='GUI window zoom factor — display only, no effect on output. 0.5 = half size (default 1.0)')
     p.add_argument('--output','-o',default=None,help='Output file path (default auto-versioned: {name}-masked-v{n}.mp4)')
     p.add_argument('--dry-run',action='store_true',help='Print ffmpeg command without running')
+    p.add_argument('--bleep-words',default=None,help='Regex patterns for words to bleep e.g. "fuck|shit|操", matched case-insensitively. The ENTIRE subtitle segment containing a match is bleeped, not just the word itself.')
     args = p.parse_args()
 
     vw,vh = get_video_size(args.input_video)
@@ -352,6 +405,20 @@ def main():
 
     if not os.path.exists(ass_file):
         print(f"Error: ASS file not found: {ass_file}"); sys.exit(1)
+
+    bleep_ranges = []
+    if args.bleep_words:
+        bleep_ranges = _parse_bleep_segs(ass_file, args.bleep_words)
+        if bleep_ranges:
+            print(f"\nBleep {len(bleep_ranges)} range(s): /{args.bleep_words}/")
+            for s, e in bleep_ranges:
+                print(f"  {_fmt_ts(s)} - {_fmt_ts(e)} ({e-s:.2f}s)")
+        else:
+            print(f"\nNo bleep matches for /{args.bleep_words}/")
+
+    if args.dry_run:
+        print("\n[--dry-run] Not executed")
+        return
 
     fp,fn = find_font()
     if fp: print(f"Font: {fn}")
@@ -461,19 +528,28 @@ def main():
     if ss_ts:
         cmd += ['-ss',ss_ts]
     cmd += ['-i',args.input_video]
+    if bleep_ranges:
+        expr = '+'.join(f'between(t,{s},{e})' for s, e in bleep_ranges)
+        dur = get_video_duration(args.input_video)
+        parts.append(
+            f"[0:a]volume=enable='{expr}':volume=0[acln];"
+            f"aevalsrc=sin(1000*2*PI*t):d={dur}:s=44100[tone];"
+            f"[tone]volume=enable='not({expr})':volume=0[toneg];"
+            f"[acln][toneg]amix=inputs=2:duration=first:weights=1 0.3[aout]"
+        )
     cmd += ['-filter_complex',';'.join(parts)]
-    cmd += ['-map','[vout]','-map','0:a']
+    if bleep_ranges:
+        cmd += ['-map','[vout]','-map','[aout]']
+    else:
+        cmd += ['-map','[vout]','-map','0:a']
     cmd += ['-c:v','h264_videotoolbox','-b:v','2500k']
     cmd += ['-c:a','aac','-b:a','128k',out]
 
     print(' \\\n  '.join(cmd) + '\n')
-    if args.dry_run:
-        print("[--dry-run] Not executed")
-    else:
-        try:
-            subprocess.run(cmd, check=True)
-            print(f"Output video -> {out}")
-        except subprocess.CalledProcessError:
+    try:
+        subprocess.run(cmd, check=True)
+        print(f"Output video -> {out}")
+    except subprocess.CalledProcessError:
             if os.path.exists(out):
                 os.unlink(out)
                 print(f"\nInterrupted — deleted partial: {out}")

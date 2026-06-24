@@ -42,12 +42,19 @@ def _transcribe(audio: str, lang: str = None, model: str = 'base', vad_threshold
     if not WHISPER_AVAILABLE:
         raise ImportError("pip install faster-whisper")
     m = WhisperModel(model, device="cpu", compute_type="int8")
-    kwargs = dict(language=lang)
+    kwargs = dict(language=lang, word_timestamps=True)
     if vad_threshold > 0:
         kwargs['vad_filter'] = True
         kwargs['vad_parameters'] = dict(threshold=vad_threshold)
     segs, _ = m.transcribe(audio, **kwargs)
-    return [{'start': s.start, 'end': s.end, 'text': s.text.strip()} for s in segs]
+    result = []
+    for s in segs:
+        seg = {'start': s.start, 'end': s.end, 'text': s.text.strip()}
+        if hasattr(s, 'words') and s.words:
+            seg['words'] = [{'word': w.word.strip(), 'start': w.start, 'end': w.end}
+                           for w in s.words]
+        result.append(seg)
+    return result
 
 
 def _split_segments(segs, max_chars=0):
@@ -156,9 +163,22 @@ def read_ass_segs(path):
             st = _ts(parts[1].strip())
             et = _ts(parts[2].strip())
             txt = parts[9].strip()
+            # Parse \k tags for word timestamps
+            words = []
+            pos = 0
+            for m in re.finditer(r'\{[^}]*\\k(\d+)\}([^{]*)', txt):
+                dur_cs = int(m.group(1))
+                w_text = m.group(2).strip()
+                w_start = st + pos
+                w_end = w_start + dur_cs / 100.0
+                words.append({'word': w_text, 'start': w_start, 'end': w_end})
+                pos += dur_cs / 100.0
             txt = re.sub(r'\{.*?\}', '', txt)
             txt = txt.split('\\N')[0]
-            segs.append({'start': st, 'end': et, 'text': txt})
+            seg = {'start': st, 'end': et, 'text': txt}
+            if words:
+                seg['words'] = words
+            segs.append(seg)
     return segs
 
 
@@ -275,6 +295,25 @@ def fmt_srt_time(t):
     return f"{h:02d}:{m:02d}:{s:06.3f}".replace('.', ',')
 
 
+def _ass_karaoke(text, start, end):
+    """Wrap each word in ASS karaoke tags with proportional timing.
+    Splits by spaces (English) or by character (CJK)."""
+    words = text.split()
+    if len(words) < 2:
+        words = list(text)  # CJK: each character is a karaoke unit
+    if len(words) < 2:
+        return text
+    total_chars = sum(len(w) for w in words)
+    seg_dur_cs = int((end - start) * 100)
+    if total_chars == 0 or seg_dur_cs == 0:
+        return text
+    parts = []
+    for w in words:
+        dur_cs = max(1, int(seg_dur_cs * len(w) / total_chars))
+        parts.append(f"{{\\k{dur_cs}}}{w}")
+    return ''.join(parts)
+
+
 def fmt_ass_time(t):
     """ASS timestamp: h:mm:ss.cc (centiseconds, 2 digits).
     libass rejects 3-digit millisecond timestamps (SRT-style)."""
@@ -304,7 +343,7 @@ def gen_ass(segs, path, w=1280, h=720, fs=32):
     for s in segs:
         st = fmt_ass_time(s['start'])
         et = fmt_ass_time(s['end'])
-        txt = s['text']
+        txt = _ass_karaoke(s['text'], s['start'], s['end'])
         tr = s.get('translated', '')
         line = f"Dialogue: 0,{st},{et},Default,,0,0,0,,{txt}" + (f"\\N{tr}" if tr else "")
         lines.append(line)
@@ -529,6 +568,8 @@ def run_translate(input_path, input_fmt, source_lang, trg_lang, output, model, t
     if source_lang == 'auto':
         source_lang = _detect_lang_from_text([s['text'] for s in segs])
         log(f"Detected source language: {LANG_NAMES.get(source_lang, source_lang)}")
+    if trg_lang is None:
+        trg_lang = 'en' if source_lang == 'zh' else 'zh'
 
     if source_lang == 'zh':
         log("Traditional to Simplified ...")
@@ -568,6 +609,8 @@ def run_all(video, whisper_model, source_lang, trg_lang, output, ai_model, timeo
     if source_lang == 'auto':
         source_lang = _detect_lang_from_text([s['text'] for s in segs])
         log(f"Detected source language: {LANG_NAMES.get(source_lang, source_lang)}")
+    if trg_lang is None:
+        trg_lang = 'en' if source_lang == 'zh' else 'zh'
     texts = [s['text'] for s in segs]
     log(f"AI translation {LANG_NAMES.get(source_lang,source_lang)}->{LANG_NAMES.get(trg_lang,trg_lang)}, model={ai_model}")
     ck = _params_key(ai_model, trg_lang, prompt_extra)
@@ -617,8 +660,8 @@ def main():
                     help='VAD voice activity detection threshold (default 0 = disabled). Set >0 to enable (e.g. 0.5), trims silence at start/end')
 
     tl = p.add_argument_group('Translate options')
-    tl.add_argument('--target-lang', default='zh',
-                    help='Target translation language (default zh) zh/en/ja/ko/fr/de/es/pt/th/vi/ar/ru')
+    tl.add_argument('--target-lang', default=None,
+                    help='Target translation language. Auto: if source is Chinese → en, else → zh. Choices: zh/en/ja/ko/fr/de/es/pt/th/vi/ar/ru')
     tl.add_argument('--ai-provider', choices=['ollama', 'deepseek'], default='ollama',
                     help='AI provider (default ollama)')
     tl.add_argument('--ai-model', default='maternion/hy-mt2:1.8b',
@@ -637,7 +680,7 @@ def main():
                     help='Timeout per API call in seconds (default 60)')
     tl.add_argument('--retries', type=int, default=3,
                     help='Max translation retries (default 3)')
-    tl.add_argument('--chunk-size', type=int, default=20,
+    tl.add_argument('--chunk-size', type=int, default=100,
                     help='Number of segments per batch (default 20)')
     tl.add_argument('--no-cache', action='store_true',
                     help='Ignore cache, force re-translation')

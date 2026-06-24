@@ -3,7 +3,7 @@
 Fast video clipping toolkit. Two core tools:
 
 - **`fastclip-subtitle`** — Speech recognition + AI translation, outputs bilingual subtitles
-- **`fastclip-mask`** — Blur fixed regions (logo/broadcaster watermark), burn subtitles
+- **`fastclip-mask`** — Blur fixed regions (logo/broadcaster watermark), burn subtitles, bleep sensitive words
 
 Designed for quickly producing highlight clips from videos.
 
@@ -50,10 +50,26 @@ python3 fastclip_subtitle.py --input input.mp4 --vad-threshold 0.6
 
 ```bash
 # Blur logo region + burn bilingual subtitles
-python3 fastclip-mask --input-video input.mp4 --input-subtitle input-bilingual.ass
+python3 fastclip_mask.py --input-video input.mp4 --input-subtitle input-bilingual.ass
 
 # Specify output resolution
-python3 fastclip-mask --input-video input.mp4 --input-subtitle input-bilingual.ass --size 1280x720
+python3 fastclip_mask.py --input-video input.mp4 --input-subtitle input-bilingual.ass --size 1280x720
+```
+
+### Bleep Sensitive Words
+
+```bash
+# Mute any subtitle segment containing "fuck" or "shit" (dry-run to preview)
+python3 fastclip_mask.py --input-video input.mp4 --input-subtitle input.ass \
+  --bleep-words 'fuck|shit' --dry-run
+
+# Replace muted audio with 1kHz tone
+python3 fastclip_mask.py --input-video input.mp4 --input-subtitle input.ass \
+  --bleep-words 'fuck|shit'
+
+# Chinese example: bleep segments mentioning 佛教 or 佛
+python3 fastclip_mask.py --input-video input.mp4 --input-subtitle input.ass \
+  --bleep-words '佛教|佛'
 ```
 
 ---
